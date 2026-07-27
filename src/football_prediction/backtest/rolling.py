@@ -9,6 +9,7 @@ from ..config import Settings
 from ..domain import MarketRole, Match, Outcome, TeamFeatures, ThreeWayOdds
 from ..modeling.calibration import TemperatureCalibrator
 from ..modeling.dixon_coles import DixonColesEstimator, DixonColesModel
+from ..modeling.horizons import ForecastHorizon
 from ..modeling.odds import select_devig_method
 from ..modeling.registry import ModelBundle, ModelMetadata
 from ..modeling.training import OOFRow, _evaluate_stack, _fit_probability_stack, passes_promotion_gate
@@ -147,8 +148,6 @@ def rolling_backtest(
         bundle = ModelBundle(metadata, model, calibrator, ensemble)
 
         for current in day_rows:
-            if current.home not in model.teams or current.away not in model.teams:
-                continue
             benchmark = _odds(current)
             match = Match(
                 id=f"{current.date}:{current.home}:{current.away}",
@@ -168,6 +167,7 @@ def rolling_backtest(
                     reference_market_odds=benchmark if pipeline_mode == "production" else None,
                     target_market_odds=benchmark if pipeline_mode == "independent-value" else None,
                     as_of=f"{current.date}T01:00:00+08:00",
+                    forecast_horizon=ForecastHorizon.CLOSING,
                 ),
                 bundle=bundle,
             )

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0 - 2026-07-27
+
+- 合并原 v0.6 评估基础与 v0.7 模型演进路线，后续不再单独发布 v0.7。
+- 新增 `T-24h / T-6h / T-90m / closing` 预测时点协议；模型注册表按联赛与时点分别维护 champion/challenger，时点不匹配时禁止复用市场融合与校准。
+- `train` 和 `backtest` 支持多个 CSV 或目录；新增 `inspect-data`，输出赛季、联赛代码、重复比赛、赔率覆盖和数据警告。
+- 训练改为多窗口 walk-forward 验证、按比赛日配对 bootstrap、分层收缩 Dixon-Coles 与自动校准器选择，并生成自包含深色训练诊断报告。
+- 统一晋级协议现在同时检查样本量、市场覆盖、Brier、Log-loss、RPS、ECE 与稳定性；`models --promote` 不再能够绕过门槛，研究用途必须显式 `--force`。
+- football-data.co.uk 的收盘赔率仅允许用于 `closing` 基线；非收盘时点会自动隔离该赔率并保留为 challenger，防止时点泄漏。
+- 每日预测协议升级至 `3.0`，新增逐场 `forecast_horizon`、报告时点汇总和 manifest 时点记录。
+- 新增 `football-predict update [--check|--force]`，通过 GitHub Release 检查并刷新 Node 启动器、Python 运行包与 Skill。
+
 ## 0.5.1 - 2026-07-16
 
 - 将原有单一决策状态拆成“方向判断 + 价值判断”：有可用概率时始终展示主胜/平局/客胜倾向，不再因缺少独立价值验证而整场标记为弃权。

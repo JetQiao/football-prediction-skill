@@ -10,25 +10,25 @@
 
 > 只做赛前概率研究与回测，不代客操作、不提供下注通道、不承诺命中率或收益。理性购彩，未成年人禁止购彩。
 
-## 为什么是 v0.5.1
+## 为什么是 v0.6
 
-v0.5.1 的重点不是把界面包装得更像“预测神器”，而是让每个概率都能回答四个问题：
+v0.6 合并了原计划中的“评估基础”和“模型演进”，重点是让训练结果可诊断、可比较、不可绕过：
 
-1. 这条数据在预测截点时是否已经可用？
-2. 概率是否独立于正在比较的竞彩价格？
-3. 模型是否通过样本外校准和晋级门槛？
-4. 方向判断和价格价值是否被分开表达？
+1. 数据是否来自同一联赛，并覆盖足够赛季和市场基线？
+2. 模型是否在多个连续未来窗口中稳定，而不是只在最后一段碰巧优秀？
+3. 预测究竟属于 T-24h、T-6h、T-90m 还是收盘时点？
+4. challenger 是否真正通过统一晋级协议，任何入口都不能静默绕过？
 
-因此，本版本完成了以下重构：
+本版本新增：
 
-- 日常预测与历史回放共用同一个 `PredictionPipeline`。
-- DuckDB 管理快照目录，Parquet/JSON 保存不可变赛前数据。
-- `reference_market / target_market / benchmark_market` 角色强隔离。
-- Dixon-Coles、去水方法、融合器和温度校准进入本地模型注册表。
-- 只有样本外 Brier、Log-loss、RPS 与 ECE 通过门槛的模型才能晋级。
-- 方向输出 `strong / moderate / slight / unavailable`，价值输出 `candidate / watch / no_edge / unverified / unavailable`。
-- 缺少独立价值证据时保留概率方向，并明确标记“未独立验证”；只有概率输入不可用时才停止输出方向。
-- 报告重构为高密度概率与价格工作台，桌面端使用赛单表和详情抽屉，移动端使用紧凑比赛卡。
+- 多 CSV/目录训练和 `inspect-data` 数据体检。
+- 分层收缩 Dixon-Coles、自动校准器选择和多窗口 walk-forward 验证。
+- 按比赛日配对 bootstrap 的稳定性证据，以及不能绕过的统一晋级门槛。
+- 按联赛和预测时点分别维护 champion/challenger。
+- 自包含深色训练诊断报告，直接解释“为什么没有晋级”。
+- `football-predict update` 自更新命令。
+
+football-data.co.uk 的赔率属于收盘数据。v0.6 不允许把它伪装成 T-24h/T-6h/T-90m 基线；训练非收盘时点时会自动隔离这部分赔率，因此模型会保持 challenger，直到接入真正的对应时点快照。
 
 ## 60 秒开始
 
@@ -73,11 +73,11 @@ npx -y github:JetQiao/football-prediction-skill \
 ## 核心能力
 
 - 完整保留官方赛单：HAD 未开售、仅 HHAD 在售或玩法暂未开放都不会漏场。
-- 动态 Dixon-Coles、Elo/xG、Power/Shin 去水、样本外融合与概率校准。
+- 分层动态 Dixon-Coles、Elo/xG、Power/Shin 去水、样本外融合与自动概率校准。
 - 自动尝试 ClubElo；可选接入 The Odds API 和 API-Football。
 - 结构化阵容事实映射为有界 xG 调整，不让智能体直接填写胜平负影响。
 - 统一生成胜平负、公平赔率、比分矩阵、让球、总进球和半全场推演。
-- Brier、Log-loss、RPS、ECE、校准斜率、ROI、覆盖率和最大回撤评估。
+- 多窗口 Brier、Log-loss、RPS、ECE、配对 bootstrap、ROI、覆盖率和最大回撤评估。
 - 小组赛蒙特卡洛排名与赛事推演。
 - 自包含 HTML：CSS、JavaScript、SVG 与数据全部内联，离线打开不发网络请求。
 
@@ -170,13 +170,24 @@ football-predict daily \
 
 ## 模型生命周期
 
+先检查数据。可以同时传多个文件，也可以直接传入只包含同一联赛 CSV 的目录：
+
+```bash
+football-predict inspect-data \
+  ./E0_2223.csv ./E0_2324.csv ./E0_2425.csv ./E0_2526.csv
+```
+
 训练 challenger：
 
 ```bash
-football-predict train ./E0.csv \
+football-predict train \
+  ./E0_2223.csv ./E0_2324.csv ./E0_2425.csv ./E0_2526.csv \
   --competition 英超 \
-  --alias "Premier League"
+  --alias "Premier League" \
+  --no-open
 ```
+
+命令会保存模型、`dataset_profile.json` 和 `training_report.html`。`provisional` 不是训练失败，而是“模型已生成，但没有满足生产晋级证据”；报告会逐项显示未通过原因。
 
 查看模型注册表：
 
@@ -187,12 +198,34 @@ football-predict models
 通过门槛后晋级：
 
 ```bash
-football-predict train ./E0.csv \
+football-predict train ./E0_*.csv \
   --competition 英超 \
   --promote
 ```
 
-未通过样本外门槛时，命令会拒绝晋级。`--force-promote` 只用于明确的研究实验，不应作为生产默认设置。
+晋级要求至少 90 场样本外验证、足够的市场基线覆盖、Brier 实质改善、Log-loss/RPS 不退化、ECE 达标，并在样本足够时通过稳定性检查。未通过时命令会拒绝晋级。`--force-promote` 和 `models --force` 只用于明确的研究实验，不应作为生产默认设置。
+
+football-data CSV 只能可靠训练和验证收盘时点。时点模型注册表示例：
+
+```bash
+football-predict models --json
+```
+
+## 更新
+
+检查新版本：
+
+```bash
+football-predict update --check
+```
+
+安装最新 GitHub Release：
+
+```bash
+football-predict update
+```
+
+更新会刷新持久化 Python 运行包和 Skill。更新后新建一个 Codex/Claude Code 任务即可加载新版 Skill，不需要先手工卸载。
 
 ## 回测与当前结果
 
@@ -230,6 +263,8 @@ v0.5 使用 2023/24、2024/25、2025/26 五大联赛 15 组 CSV 完成首轮回�
 
 相比 v0.4 审计的 Brier `0.2001`、Log-loss `1.0057`，生产管线已有改善，但目前仍未稳定击败市场基线。因此系统不会制造候选下注，也不会把“比旧版好”描述成“已经存在稳定超额”。
 
+v0.6 发布前另外用英超 2022/23–2025/26 共 1,520 场做了真实训练冒烟。三段 walk-forward 聚合验证 698 场，模型/市场 Brier 为 `0.1999/0.1993`，ECE `0.0552`，配对 bootstrap 优于市场的概率为 `1.1%`。模型因此保持 `provisional`；这验证了新晋级协议能够拒绝“训练成功但尚未产生稳定增量”的模型。
+
 审计和设计记录：
 
 - [v0.5 基线审计](docs/v0.5-baseline-audit.md)
@@ -257,8 +292,10 @@ v0.5 使用 2023/24、2024/25、2025/26 五大联赛 15 组 CSV 完成首轮回�
 | `daily` | 生成每日预测 JSON、manifest 与 HTML |
 | `validate-intel` | 校验来源、时间和重复阵容事实 |
 | `fetch-features` | 生成 ClubElo/xG 特征快照 |
+| `inspect-data` | 检查多赛季 CSV、重复比赛与赔率覆盖 |
 | `train` | 训练 Dixon-Coles、融合器和校准器 |
 | `models` | 查看或晋级模型注册表 |
+| `update` | 检查或安装最新 GitHub Release |
 | `snapshots` | 查看本地不可变快照目录 |
 | `backtest` | 使用生产管线做滚动历史回放 |
 | `evaluate-daily` | 用赛后比分评估已保存预测 |
@@ -276,6 +313,11 @@ v0.5 使用 2023/24、2024/25、2025/26 五大联赛 15 组 CSV 完成首轮回�
 - DuckDB 目录与 Parquet/JSON 快照：不可变赛前数据。
 
 `run_id` 由预测截点、快照 ID、模型版本和关键参数确定；相同输入会得到相同运行标识。
+
+训练会另外生成：
+
+- `training_report.html`：数据画像、多窗口指标、晋级检查和 bootstrap 稳定性证据。
+- `dataset_profile.json`：输入文件、日期范围、赛季、联赛代码、去重和赔率覆盖。
 
 ## 从源码开发
 

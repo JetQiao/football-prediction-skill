@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "football-prediction-skill"
-version = "0.5.1"
+version = "0.6.0"
 description = "分离方向与价值、事件时间可追溯的竞彩足球概率预测、回测与离线 HTML 研究台"
 readme = "README.md"
 requires-python = ">=3.10"

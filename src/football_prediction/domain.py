@@ -184,6 +184,8 @@ class TeamFeatures:
     observed_at: str = ""
     competition_id: str | None = None
     team_id: str | None = None
+    rest_days: float | None = None
+    matches_last_14: int = 0
 
 
 @dataclass(frozen=True)
@@ -321,6 +323,7 @@ class MatchPrediction:
     calibration_sample_size: int = 0
     devig_method: str = "multiplicative"
     target_used_as_signal: bool = False
+    forecast_horizon: str = "t90m"
 
 
 @dataclass(frozen=True)
@@ -346,6 +349,7 @@ class BacktestSummary:
     decision_counts: tuple[dict[str, str | int], ...] = ()
     direction_counts: tuple[dict[str, str | int], ...] = ()
     value_counts: tuple[dict[str, str | int], ...] = ()
+    baseline_matches: int = 0
 
 
 @dataclass(frozen=True)
@@ -361,7 +365,8 @@ class DailyReport:
     model_version: str = "unregistered"
     model_trained_until: str | None = None
     calibration_status: str = "unavailable"
-    schema_version: str = "2.1"
+    forecast_horizons: tuple[str, ...] = ()
+    schema_version: str = "3.0"
 
 
 def to_dict(value: Any) -> Any:

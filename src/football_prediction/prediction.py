@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from .config import Settings
 from .domain import MarketRole, Match, MatchIntel, MatchPrediction, TeamFeatures, ThreeWayOdds
 from .modeling.fusion import PredictionEngine
+from .modeling.horizons import ForecastHorizon, infer_forecast_horizon
 from .modeling.registry import ModelBundle, ModelRegistry
 from .snapshots import parse_timestamp
 
@@ -22,6 +23,7 @@ class PredictionContext:
     intel: MatchIntel | None = None
     as_of: str = ""
     use_target_market_as_signal: bool = False
+    forecast_horizon: ForecastHorizon | str | None = None
 
 
 class PredictionPipeline:
@@ -50,8 +52,33 @@ class PredictionPipeline:
         if observed >= kickoff:
             raise ValueError(f"{label}更新时间不早于开赛时间：{value} >= {kickoff_at}")
 
-    def _bundle(self, match: Match, as_of: str) -> ModelBundle | None:
-        return self.registry.resolve(match.league, as_of=as_of)
+    def _bundle(
+        self,
+        match: Match,
+        as_of: str,
+        forecast_horizon: ForecastHorizon,
+    ) -> ModelBundle | None:
+        exact = self.registry.resolve(
+            match.league,
+            as_of=as_of,
+            forecast_horizon=forecast_horizon.value,
+        )
+        if exact:
+            return exact
+        fallback = self.registry.resolve(match.league, as_of=as_of)
+        if fallback is None:
+            return None
+        # 基础进球模型可跨时点降级使用，但市场融合与校准只允许用于训练时点。
+        metadata = replace(
+            fallback.metadata,
+            calibration_status="horizon-mismatch",
+            validation={
+                **fallback.metadata.validation,
+                "requested_horizon": forecast_horizon.value,
+                "trained_horizon": fallback.metadata.forecast_horizon,
+            },
+        )
+        return ModelBundle(metadata, fallback.model, None, None)
 
     @staticmethod
     def _validate_market_role(odds: ThreeWayOdds, *, label: str, allowed: set[MarketRole]) -> None:
@@ -123,7 +150,16 @@ class PredictionPipeline:
                     kickoff_at=match.kickoff_at,
                 )
 
-        bundle = bundle or self._bundle(match, as_of)
+        forecast_horizon = (
+            ForecastHorizon(context.forecast_horizon)
+            if context.forecast_horizon
+            else infer_forecast_horizon(
+                as_of,
+                match.kickoff_at,
+                business_date=match.business_date,
+            )
+        )
+        bundle = bundle or self._bundle(match, as_of, forecast_horizon)
         if bundle and bundle.metadata.trained_until >= match.business_date:
             raise ValueError(
                 f"模型训练截止日不早于比赛日：{bundle.metadata.trained_until} >= {match.business_date}"
@@ -146,4 +182,5 @@ class PredictionPipeline:
             # 默认严格隔离目标竞彩价格；只有显式历史兼容模式才允许作为信号。
             use_official_market_signal=context.use_target_market_as_signal,
             devig_method=bundle.metadata.devig_method if bundle else "multiplicative",
+            forecast_horizon=forecast_horizon.value,
         )

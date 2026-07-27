@@ -55,6 +55,7 @@ class TrainingTests(unittest.TestCase):
             rps=0.190,
             baseline_rps=0.191,
             ece=0.025,
+            baseline_matches=100,
         )
         failing = BacktestSummary(
             **{

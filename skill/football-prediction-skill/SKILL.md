@@ -1,6 +1,6 @@
 ---
 name: football-prediction-skill
-description: Generate explainable China Sports Lottery football predictions with event-time snapshots, separate directional and value states, strict reference/target market isolation, sourced pre-match intelligence, Dixon-Coles probabilities, rolling backtests, tournament simulations, and self-contained dark HTML reports. Use for 竞彩足球、足球预测、竞彩赛单、胜平负概率、让球分析、比分预测、赔率价值、串关研究、赛前情报、足球回测、小组排名、淘汰赛对阵、football prediction or Sporttery analysis.
+description: Generate explainable China Sports Lottery football predictions with event-time snapshots, T-24h/T-6h/T-90m/closing model horizons, separate directional and value states, strict reference/target market isolation, sourced pre-match intelligence, hierarchical Dixon-Coles probabilities, multi-window model validation, rolling backtests, tournament simulations, and self-contained dark HTML reports. Use for 竞彩足球、足球预测、竞彩赛单、胜平负概率、让球分析、比分预测、赔率价值、串关研究、赛前情报、足球回测、模型训练、训练无法晋级、football-data CSV、模型更新、小组排名、淘汰赛对阵、football prediction or Sporttery analysis.
 ---
 
 # 竞彩足球智能预测
@@ -10,6 +10,7 @@ description: Generate explainable China Sports Lottery football predictions with
 ## 核心约束
 
 - 固定预测截点 `as_of`；只允许 `observed_at <= as_of < kickoff_at` 的数据进入模型。
+- 预测必须归属 `t24h / t6h / t90m / closing`；只有同时点模型可复用市场融合与校准。
 - 明确区分 `reference_market`、`target_market` 和 `benchmark_market`。
 - 不得用目标竞彩价格生成概率后，再用同一价格证明存在价值。
 - 方向判断与价格价值必须分开输出；有有效概率时输出 `strong / moderate / slight`，只有中性占位先验才输出 `unavailable`。
@@ -21,7 +22,8 @@ description: Generate explainable China Sports Lottery football predictions with
 ## 选择工作流
 
 - 分析某日竞彩：执行“每日流程”。
-- 用户提供历史 CSV：执行“回测或训练”。
+- 用户提供历史 CSV、询问训练或无法晋级：读取 [训练与晋级](references/training.md) 后执行数据体检、回测或训练。
+- 用户询问更新 Skill：执行 `football-predict update --check`；需要安装时再执行 `football-predict update`。
 - 用户询问小组排名或淘汰赛：读取 [赛事推演](references/tournament.md) 后运行 `tournament`。
 - 单场不在竞彩赛单中：按 [数据契约](references/data-contracts.md) 构造输入 JSON，再运行 `daily --input`。
 
@@ -84,10 +86,17 @@ football-predict daily \
 
 ## 回测与模型
 
+先体检数据：
+
+```bash
+football-predict inspect-data season-1.csv season-2.csv season-3.csv
+```
+
 生产概率回放：
 
 ```bash
-football-predict backtest history.csv --pipeline production --no-open
+football-predict backtest season-1.csv season-2.csv season-3.csv \
+  --pipeline production --no-open
 ```
 
 独立价值策略回放：
@@ -99,10 +108,13 @@ football-predict backtest history.csv --pipeline independent-value --no-open
 训练 challenger：
 
 ```bash
-football-predict train history.csv \
+football-predict train season-1.csv season-2.csv season-3.csv \
   --competition 英超 \
-  --alias "Premier League"
+  --alias "Premier League" \
+  --no-open
 ```
+
+训练产物包含模型、`dataset_profile.json` 和 `training_report.html`。优先把 HTML 绝对路径交付给用户，不要只复述一行指标。
 
 查看模型注册表：
 
@@ -110,7 +122,7 @@ football-predict train history.csv \
 football-predict models
 ```
 
-只有样本外 Brier、Log-loss、RPS 和 ECE 门槛通过的模型才能使用 `--promote` 晋级。未通过时保留为 challenger，不得因为单段 ROI 漂亮而强行作为生产结论。
+只有多窗口样本外样本量、市场覆盖、Brier、Log-loss、RPS、ECE 和稳定性门槛全部通过的模型才能使用 `--promote` 晋级。未通过时保留为 challenger，不得因为单段 ROI 漂亮而强行作为生产结论。football-data 历史赔率只能验证 `closing`；非收盘时点缺少同截点基线时不得晋级。
 
 每日预测赛后可结算：
 
@@ -124,3 +136,12 @@ football-predict evaluate-daily prediction_YYYY-MM-DD.json results.json
 - HTML 必须单文件、离线可用且不发网络请求。
 - 报告保留 `as_of`、来源、模型版本、训练截止、校准状态、数据缺失、方向依据和价值状态原因。
 - 不在回复中粘贴完整赛单表；HTML 是主要交付物。
+
+## 更新
+
+```bash
+football-predict update --check
+football-predict update
+```
+
+更新后告诉用户新建一个 Codex/Claude Code 任务加载新版 Skill，不要求先卸载或手工重装。

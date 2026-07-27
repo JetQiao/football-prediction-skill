@@ -15,7 +15,9 @@ from football_prediction.domain import (
     ThreeWayOdds,
     ValueState,
 )
+from football_prediction.modeling.dixon_coles import DixonColesModel
 from football_prediction.modeling.fusion import PredictionEngine, apply_intelligence, logarithmic_pool
+from football_prediction.modeling.registry import ModelMetadata
 
 
 class FusionTests(unittest.TestCase):
@@ -166,6 +168,35 @@ class FusionTests(unittest.TestCase):
         )
         self.assertLess(adjusted.expected_home_goals, baseline.expected_home_goals)
         self.assertIn("结构化阵容事实", " ".join(adjusted.reasons))
+
+    def test_two_unknown_model_teams_cannot_claim_independent_value(self):
+        match = Match(
+            id="unknown-teams",
+            business_date="2026-08-01",
+            match_no="周六001",
+            league="测试联赛",
+            home="升班马甲",
+            away="升班马乙",
+            kickoff_at="2026-08-01T20:00:00+08:00",
+            sporttery_odds=ThreeWayOdds(2.0, 3.2, 3.8, "sporttery", "12:00:00"),
+        )
+        prediction = PredictionEngine(
+            Settings(),
+            model=DixonColesModel(teams=("老球队甲", "老球队乙")),
+            metadata=ModelMetadata(
+                version="validated",
+                competition="测试联赛",
+                trained_until="2026-07-01",
+                sample_size=500,
+                calibration_status="validated",
+                calibration_sample_size=200,
+                validation={"gate_passed": True},
+            ),
+        ).predict(match, TeamFeatures(match.home), TeamFeatures(match.away))
+
+        self.assertEqual(prediction.analysis_mode, "market_baseline")
+        self.assertEqual(prediction.value_state, ValueState.UNVERIFIED)
+        self.assertIn("0/2", " ".join(prediction.warnings))
 
 
 if __name__ == "__main__":

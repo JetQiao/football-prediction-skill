@@ -15,6 +15,10 @@ from .dixon_coles import DixonColesModel
 from .ensemble import LogPoolEnsemble
 
 
+class ModelPromotionError(ValueError):
+    """模型未满足生产晋级协议。"""
+
+
 def _safe_name(value: str) -> str:
     return re.sub(r"[^a-zA-Z0-9._-]+", "-", value).strip("-") or "model"
 
@@ -32,6 +36,9 @@ class ModelMetadata:
     created_at: str = field(default_factory=lambda: datetime.now().astimezone().isoformat(timespec="seconds"))
     aliases: tuple[str, ...] = ()
     validation: dict[str, Any] = field(default_factory=dict)
+    forecast_horizon: str = "closing"
+    model_family: str = "hierarchical-dixon-coles"
+    feature_schema_version: str = "2.0"
 
     def matches(self, competition: str) -> bool:
         target = name_key(competition)
@@ -56,6 +63,8 @@ class ModelBundle:
                 "home_advantage": self.model.home_advantage,
                 "rho": self.model.rho,
                 "fitted_at": self.model.fitted_at,
+                "team_match_counts": self.model.team_match_counts or {},
+                "prior_matches": self.model.prior_matches,
             },
             "calibrator": asdict(self.calibrator) if self.calibrator else None,
             "ensemble": asdict(self.ensemble) if self.ensemble else None,
@@ -76,6 +85,9 @@ class ModelBundle:
             created_at=raw_metadata.get("created_at", ""),
             aliases=tuple(raw_metadata.get("aliases", ())),
             validation=dict(raw_metadata.get("validation", {})),
+            forecast_horizon=raw_metadata.get("forecast_horizon", "closing"),
+            model_family=raw_metadata.get("model_family", "legacy-dixon-coles"),
+            feature_schema_version=raw_metadata.get("feature_schema_version", "1.0"),
         )
         raw_model = payload["model"]
         model = DixonColesModel(
@@ -86,12 +98,23 @@ class ModelBundle:
             home_advantage=float(raw_model.get("home_advantage", 0)),
             rho=float(raw_model.get("rho", -0.08)),
             fitted_at=raw_model.get("fitted_at"),
+            team_match_counts={
+                str(key): int(value)
+                for key, value in (raw_model.get("team_match_counts") or {}).items()
+            },
+            prior_matches=float(raw_model.get("prior_matches", 16.0)),
         )
         raw_calibrator = payload.get("calibrator")
         calibrator = (
             TemperatureCalibrator(
                 temperature=float(raw_calibrator["temperature"]),
                 trained_until=raw_calibrator.get("trained_until"),
+                method=raw_calibrator.get("method", "temperature"),
+                biases=tuple(
+                    float(value)
+                    for value in raw_calibrator.get("biases", (0.0, 0.0, 0.0))
+                ),
+                validation_log_loss=raw_calibrator.get("validation_log_loss"),
             )
             if raw_calibrator
             else None
@@ -120,7 +143,7 @@ class ModelRegistry:
 
     def _read_index(self) -> dict[str, Any]:
         if not self.index_path.exists():
-            return {"schema_version": "1.0", "models": []}
+            return {"schema_version": "2.0", "models": []}
         return json.loads(self.index_path.read_text(encoding="utf-8"))
 
     def _write_index(self, payload: dict[str, Any]) -> None:
@@ -130,9 +153,24 @@ class ModelRegistry:
             encoding="utf-8",
         )
 
-    def register(self, bundle: ModelBundle, *, promote: bool | None = None) -> Path:
+    @staticmethod
+    def _promotion_ready(metadata: ModelMetadata) -> bool:
+        return bool(
+            metadata.calibration_status == "validated"
+            and metadata.validation.get("gate_passed")
+        )
+
+    def register(
+        self,
+        bundle: ModelBundle,
+        *,
+        promote: bool | None = None,
+        force: bool = False,
+    ) -> Path:
         self.root.mkdir(parents=True, exist_ok=True)
         promoted = bundle.metadata.promoted if promote is None else promote
+        if promoted and not force and not self._promotion_ready(bundle.metadata):
+            raise ModelPromotionError("模型未通过统一晋级协议，禁止注册为生产模型")
         metadata = ModelMetadata(**{**asdict(bundle.metadata), "promoted": promoted})
         stored = ModelBundle(metadata, bundle.model, bundle.calibrator, bundle.ensemble)
         path = self.root / f"{_safe_name(metadata.version)}.json"
@@ -153,7 +191,10 @@ class ModelRegistry:
                     name_key(metadata.competition),
                     *(name_key(alias) for alias in metadata.aliases),
                 }
-                if row_names & new_names:
+                if (
+                    row_names & new_names
+                    and row.get("forecast_horizon", "closing") == metadata.forecast_horizon
+                ):
                     row["promoted"] = False
         rows.append(
             {
@@ -162,10 +203,13 @@ class ModelRegistry:
                 "aliases": list(metadata.aliases),
                 "trained_until": metadata.trained_until,
                 "calibration_status": metadata.calibration_status,
+                "forecast_horizon": metadata.forecast_horizon,
+                "model_family": metadata.model_family,
                 "promoted": promoted,
                 "path": str(path),
             }
         )
+        index["schema_version"] = "2.0"
         index["models"] = sorted(rows, key=lambda row: (row.get("competition", ""), row.get("trained_until", "")))
         self._write_index(index)
         return path
@@ -183,6 +227,7 @@ class ModelRegistry:
         *,
         as_of: str | None = None,
         allow_challenger: bool = False,
+        forecast_horizon: str | None = None,
     ) -> ModelBundle | None:
         candidates: list[ModelBundle] = []
         for row in self._read_index().get("models", []):
@@ -194,6 +239,8 @@ class ModelRegistry:
                 continue
             if as_of and bundle.metadata.trained_until >= as_of[:10]:
                 continue
+            if forecast_horizon and bundle.metadata.forecast_horizon != forecast_horizon:
+                continue
             candidates.append(bundle)
         if not candidates:
             return None
@@ -203,15 +250,17 @@ class ModelRegistry:
         pool = promoted or candidates
         return max(pool, key=lambda bundle: bundle.metadata.trained_until)
 
-    def promote(self, version: str) -> ModelBundle:
+    def promote(self, version: str, *, force: bool = False) -> ModelBundle:
         bundle = self.load(version)
+        if not force and not self._promotion_ready(bundle.metadata):
+            raise ModelPromotionError("模型未通过统一晋级协议；研究用途强制晋级必须显式使用 force")
         promoted = ModelBundle(
             ModelMetadata(**{**asdict(bundle.metadata), "promoted": True}),
             bundle.model,
             bundle.calibrator,
             bundle.ensemble,
         )
-        self.register(promoted, promote=True)
+        self.register(promoted, promote=True, force=force)
         return promoted
 
     def list(self) -> list[dict[str, Any]]:

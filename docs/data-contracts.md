@@ -44,6 +44,8 @@
     "xg_for": 1.82,
     "xg_against": 0.96,
     "form_index": 0.35,
+    "rest_days": 6,
+    "matches_last_14": 3,
     "sample_size": 12,
     "source": "clubelo+understat",
     "observed_at": "2026-07-16T10:00:00+08:00",
@@ -122,12 +124,14 @@
 }
 ```
 
-快照信封当前使用协议 `2.0`。每日预测产物从 v0.5.1 起使用报告协议 `2.1`，每场同时包含方向与价值状态：
+快照信封当前使用协议 `2.0`。每日预测产物从 v0.6 起使用报告协议 `3.0`，每场同时包含预测时点、方向与价值状态：
 
 ```json
 {
-  "schema_version": "2.1",
+  "schema_version": "3.0",
+  "forecast_horizons": ["t90m"],
   "predictions": [{
+    "forecast_horizon": "t90m",
     "direction_state": "strong",
     "direction_reason": "竞彩市场概率明确偏向主胜：57.0%，领先第二结果 35.0%",
     "direction_margin": 0.35,
@@ -139,6 +143,37 @@
 ```
 
 `decision_state` 是 v0.5.0 兼容字段；新消费者应优先读取 `direction_state` 和 `value_state`。
+
+允许的 `forecast_horizon`：
+
+- `t24h`
+- `t6h`
+- `t90m`
+- `closing`
+
+模型注册键是 `competition + forecast_horizon`。时点不一致时只允许降级复用基础进球模型，禁止复用市场融合器和校准器。
+
+## 历史训练数据
+
+`train` 与 `backtest` 接受一个或多个 football-data.co.uk CSV，或一个只包含目标联赛 CSV 的目录。核心字段：
+
+| 字段 | 要求 |
+|---|---|
+| `Date` | `DD/MM/YYYY`、`DD/MM/YY` 或 `YYYY-MM-DD` |
+| `HomeTeam / AwayTeam` | 非空球队名 |
+| `FTHG / FTAG` | 已完赛整数比分 |
+| `FTR` | 可选；缺失时由比分推导 |
+| `Div` | 强烈建议；一次训练只能包含一个联赛代码 |
+| `Time` | 可选；保留用于审计 |
+| `AvgCH/CD/CA` 等 | 可选收盘赔率；用于收盘市场基线 |
+
+合并键为 `Date + HomeTeam + AwayTeam`。相同比赛的重复行会去重并优先保留完整赔率；相同键出现冲突比分时直接终止。football-data 历史赔率只属于 `closing`，不得作为 `t24h/t6h/t90m` 的市场基线。
+
+建议至少 3 个完整赛季。运行：
+
+```bash
+football-predict inspect-data ./E0_2223.csv ./E0_2324.csv ./E0_2425.csv
+```
 
 ## 赛后比分
 

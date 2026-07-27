@@ -17,6 +17,7 @@
       <div><dt>预测截点</dt><dd>{{ report.as_of or "未记录" }}</dd></div>
       <div><dt>模型版本</dt><dd>{{ report.model_version }}</dd></div>
       <div><dt>训练截止</dt><dd>{{ report.model_trained_until or "未注册" }}</dd></div>
+      <div><dt>预测时点</dt><dd>{{ report.forecast_horizons|join(" / ") or "未标记" }}</dd></div>
       <div><dt>校准状态</dt><dd class="calibration-{{ report.calibration_status }}">{{ report.calibration_status }}</dd></div>
     </dl>
     {% if report.backtest %}

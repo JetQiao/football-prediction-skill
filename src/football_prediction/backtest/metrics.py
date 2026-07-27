@@ -220,4 +220,5 @@ def evaluate(observations: Sequence[BacktestObservation]) -> BacktestSummary:
             {"state": state, "count": count}
             for state, count in sorted(value_counts.items())
         ),
+        baseline_matches=baseline_count,
     )

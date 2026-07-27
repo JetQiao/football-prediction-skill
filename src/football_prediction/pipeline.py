@@ -21,6 +21,7 @@ from .domain import (
     to_dict,
 )
 from .intelligence import load_intel
+from .modeling.horizons import infer_forecast_horizon
 from .prediction import PredictionContext, PredictionPipeline
 from .providers.api_football import APIFootballProvider
 from .providers.base import ProviderError
@@ -152,6 +153,14 @@ class DailyPipeline:
                 "source_match_count": len(match_list),
                 "parsed_match_count": len(match_list),
                 "as_of": cutoff,
+                "forecast_horizons": {
+                    match.id: infer_forecast_horizon(
+                        cutoff,
+                        match.kickoff_at,
+                        business_date=match.business_date,
+                    ).value
+                    for match in prediction_matches
+                },
             },
         }
         store = SnapshotStore(self.settings.paths.snapshots)
@@ -270,6 +279,9 @@ class DailyPipeline:
             calibration_status=(
                 calibration_statuses[0] if len(calibration_statuses) == 1 else "mixed"
             ),
+            forecast_horizons=tuple(
+                sorted({row.forecast_horizon for row in predictions})
+            ),
         )
         target = output_dir or self.settings.paths.reports / business_date.isoformat()
         target.mkdir(parents=True, exist_ok=True)
@@ -295,6 +307,9 @@ class DailyPipeline:
                 "schema_version": report.schema_version,
                 "model_versions": model_versions,
                 "calibration_statuses": calibration_statuses,
+                "forecast_horizons": sorted(
+                    {row.forecast_horizon for row in predictions}
+                ),
                 "decision_counts": _state_counts(
                     predictions,
                     "decision_state",

@@ -17,7 +17,8 @@ class PipelineTests(unittest.TestCase):
                 date(2026, 6, 29), matches=demo_matches(date(2026, 6, 29)), output_dir=root / "out"
             )
             self.assertEqual(len(report.predictions), 3)
-            self.assertEqual(report.schema_version, "2.1")
+            self.assertEqual(report.schema_version, "3.0")
+            self.assertTrue(report.forecast_horizons)
             self.assertTrue(all(prediction.direction_reason for prediction in report.predictions))
             self.assertTrue(all(prediction.value_reason for prediction in report.predictions))
             self.assertTrue(json_path.exists())
