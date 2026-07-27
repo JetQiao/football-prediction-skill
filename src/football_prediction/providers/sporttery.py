@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +96,36 @@ def _trend(value: Any) -> str:
     return {"1": "up", "0": "flat", "-1": "down"}.get(_text(value), "unknown")
 
 
+def _market_updated_at(value: Any, fallback: str) -> str:
+    """把官方仅含时分秒的更新时间锚定到最近一次真实日期。
+
+    官方接口会混用完整时间和 ``HH:MM:SS``。后者可能来自前一晚；直接拼接
+    竞彩业务日期会制造“未来数据”。以响应的整体更新时间为上界，若候选钟点
+    晚于整体更新时间，则回退一天。
+    """
+
+    raw = _text(value) or _text(fallback)
+    if not raw or not (len(raw) <= 8 and ":" in raw):
+        return raw
+    reference_raw = _text(fallback)
+    if not reference_raw or (len(reference_raw) <= 8 and ":" in reference_raw):
+        return raw
+    try:
+        reference = datetime.fromisoformat(reference_raw.replace("Z", "+00:00"))
+        clock = datetime.strptime(raw, "%H:%M:%S").time()
+    except ValueError:
+        return raw
+    candidate = reference.replace(
+        hour=clock.hour,
+        minute=clock.minute,
+        second=clock.second,
+        microsecond=0,
+    )
+    if candidate > reference:
+        candidate -= timedelta(days=1)
+    return candidate.isoformat(timespec="seconds")
+
+
 def _official_market(pool: str, raw: dict[str, Any], updated_at: str) -> BettingMarketOdds | None:
     present = [
         key for key in raw
@@ -124,13 +154,13 @@ def _official_market(pool: str, raw: dict[str, Any], updated_at: str) -> Betting
         code=pool,
         label=POOL_LABELS[pool],
         outcomes=tuple(outcomes),
-        updated_at=_text(raw.get("updateTime") or updated_at),
+        updated_at=_market_updated_at(raw.get("updateTime"), updated_at),
         line=line,
         role=MarketRole.TARGET,
     )
 
 
-def _api_market(pool: str, raw: dict[str, Any]) -> BettingMarketOdds | None:
+def _api_market(pool: str, raw: dict[str, Any], updated_at: str = "") -> BettingMarketOdds | None:
     outcomes: list[MarketOutcomeOdds] = []
     for item in raw.get("outcomes") or []:
         try:
@@ -155,7 +185,7 @@ def _api_market(pool: str, raw: dict[str, Any]) -> BettingMarketOdds | None:
         code=pool,
         label=_text(raw.get("poolNameZh")) or POOL_LABELS[pool],
         outcomes=tuple(outcomes),
-        updated_at=_text(raw.get("updateTime")),
+        updated_at=_market_updated_at(raw.get("updateTime"), updated_at),
         line=line,
         role=MarketRole.TARGET,
     )
@@ -299,6 +329,7 @@ class SportteryProvider:
             raise ProviderError("SportteryAPI 响应缺少 data.matches")
 
         result: list[Match] = []
+        updated_at = _text(data.get("updatedAt"))
         for item in raw_matches:
             item_date = _iso_date(_text(item.get("businessDate") or item.get("matchNumDate")))
             if item_date and item_date != business_date:
@@ -307,7 +338,7 @@ class SportteryProvider:
             markets = tuple(
                 market
                 for pool in POOL_CODES
-                if (market := _api_market(pool, raw_markets.get(pool) or {})) is not None
+                if (market := _api_market(pool, raw_markets.get(pool) or {}, updated_at)) is not None
             )
             had_market = next((market for market in markets if market.code == "had"), None)
             odds = _had_odds(had_market, "sporttery-api")

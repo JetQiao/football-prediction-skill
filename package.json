@@ -1,6 +1,6 @@
 {
   "name": "football-prediction-skill",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "分离方向与价值、事件时间可追溯的竞彩足球概率预测、回测与离线 HTML Skill",
   "type": "module",
   "bin": {
