@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#071017">
+  <title>{{ metadata.version }} · 模型训练诊断</title>
+  <style>{{ styles|safe }}</style>
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <div>
+        <span class="eyebrow">FOOTBALL PREDICTION · MODEL CARD</span>
+        <h1>模型训练诊断</h1>
+        <p>{{ metadata.competition }} · {{ metadata.forecast_horizon }} · {{ metadata.model_family }}</p>
+      </div>
+      <div class="state {{ 'passed' if validation.gate_passed else 'failed' }}">
+        <strong>{{ "通过晋级协议" if validation.gate_passed else "保留为 Challenger" }}</strong>
+        <span>{{ metadata.calibration_status }}</span>
+      </div>
+    </header>
+
+    <section class="metrics">
+      <article><span>训练样本</span><strong>{{ metadata.sample_size }}</strong><small>截止 {{ metadata.trained_until }}</small></article>
+      <article><span>OOF 校准</span><strong>{{ metadata.calibration_sample_size }}</strong><small>{{ validation.calibration_method }}</small></article>
+      <article><span>Brier</span><strong>{{ validation.brier|metric }}</strong><small>市场 {{ validation.baseline_brier|metric }}</small></article>
+      <article><span>Log-loss</span><strong>{{ validation.log_loss|metric }}</strong><small>市场 {{ validation.baseline_log_loss|metric }}</small></article>
+      <article><span>RPS</span><strong>{{ validation.rps|metric }}</strong><small>市场 {{ validation.baseline_rps|metric }}</small></article>
+      <article><span>ECE</span><strong>{{ validation.ece|metric }}</strong><small>要求 ≤ 0.0300</small></article>
+    </section>
+
+    {% if dataset %}
+    <section class="panel">
+      <div class="section-head"><div><span>01</span><h2>数据画像</h2></div><p>训练前固化的数据覆盖与完整性证据</p></div>
+      <div class="dataset-grid">
+        <dl><dt>文件</dt><dd>{{ dataset.files|length }}</dd></dl>
+        <dl><dt>有效比赛</dt><dd>{{ dataset.rows }}</dd></dl>
+        <dl><dt>赛季</dt><dd>{{ dataset.seasons|join("、") }}</dd></dl>
+        <dl><dt>赔率覆盖</dt><dd>{{ dataset.odds_coverage|pct }}</dd></dl>
+        <dl><dt>联赛代码</dt><dd>{{ dataset.divisions|join("、") or "未提供" }}</dd></dl>
+        <dl><dt>重复去除</dt><dd>{{ dataset.duplicates_removed }}</dd></dl>
+      </div>
+      {% if dataset.warnings %}
+      <ul class="notices">
+        {% for warning in dataset.warnings %}<li>{{ warning }}</li>{% endfor %}
+      </ul>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    <section class="panel">
+      <div class="section-head"><div><span>02</span><h2>晋级检查</h2></div><p>所有检查同时通过才能成为生产模型</p></div>
+      <div class="checks">
+        {% for check in gate.checks or [] %}
+        <article class="{{ 'ok' if check.passed else 'bad' }}">
+          <span class="check-icon">{{ "✓" if check.passed else "×" }}</span>
+          <div><strong>{{ check.label }}</strong><p>{{ check.actual }} · {{ check.required }}</p><small>{{ check.reason }}</small></div>
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="section-head"><div><span>03</span><h2>滚动验证窗口</h2></div><p>每一折只使用更早比赛训练</p></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>窗口</th><th>训练截止</th><th>验证区间</th><th>场次</th><th>Brier / 市场</th><th>Log-loss / 市场</th><th>ECE</th><th>校准</th></tr></thead>
+          <tbody>
+          {% for fold in validation.folds or [] %}
+            <tr>
+              <td>#{{ fold.fold }}</td>
+              <td>{{ fold.train_until }}</td>
+              <td>{{ fold.validation_from }} → {{ fold.validation_until }}</td>
+              <td>{{ fold.matches }}</td>
+              <td>{{ fold.brier|metric }} / {{ fold.baseline_brier|metric }}</td>
+              <td>{{ fold.log_loss|metric }} / {{ fold.baseline_log_loss|metric }}</td>
+              <td>{{ fold.ece|metric }}</td>
+              <td>{{ fold.calibration_method }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    {% if gate.bootstrap %}
+    <section class="panel">
+      <div class="section-head"><div><span>04</span><h2>稳定性证据</h2></div><p>按比赛日成组重采样，负值代表模型优于市场</p></div>
+      <div class="bootstrap-grid">
+        {% for name, row in gate.bootstrap.items() %}
+        <article><span>{{ name }}</span><strong>{{ row.mean_delta|metric }}</strong><small>90% 区间 {{ row.low_90|metric }} 至 {{ row.high_90|metric }} · 优于市场 {{ row.probability_better|pct }}</small></article>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    <footer>
+      <p>模型通过不代表保证命中或盈利；未通过时禁止通过其他入口绕过晋级协议。</p>
+      <span>{{ metadata.version }}</span>
+    </footer>
+  </main>
+  <script type="application/json" id="modelData">{{ payload|safe }}</script>
+</body>
+</html>

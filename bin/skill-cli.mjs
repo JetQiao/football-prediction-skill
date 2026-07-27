@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { get } from "node:https";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -26,6 +27,7 @@ const runtimePackage = join(runtime, "football_prediction");
 const runtimeEntry = join(runtimePackage, "__main__.py");
 const pythonInVenv = process.platform === "win32" ? join(venv, "Scripts", "python.exe") : join(venv, "bin", "python");
 const packageVersion = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+const repository = "JetQiao/football-prediction-skill";
 const args = process.argv.slice(2);
 const command = args[0] || "install";
 const runtimeDependencies = [
@@ -141,6 +143,10 @@ function npmExecutable() {
   return process.platform === "win32" ? "npm.cmd" : "npm";
 }
 
+function npxExecutable() {
+  return process.platform === "win32" ? "npx.cmd" : "npx";
+}
+
 function globalCommandPath() {
   const result = spawnSync(npmExecutable(), ["prefix", "--global"], { encoding: "utf8" });
   if (result.status !== 0) return null;
@@ -225,30 +231,121 @@ function installSkill() {
   }
 }
 
-try {
-  if (command === "install") {
-    installRuntime();
-    installSkill();
-    const globalCommand = installGlobalCommand();
-    console.log("✓ 安装完成。可在 Codex / Claude Code 中说：分析今天的竞彩足球并生成报告");
-    if (globalCommand.installed) {
-      console.log(`✓ 已注册全局命令：${globalCommand.path || "football-predict"}`);
-      console.log("  命令行运行：football-predict daily --date today");
-    } else if (!globalCommand.skipped) {
-      console.log("  可继续使用：npx -y github:JetQiao/football-prediction-skill daily --date today");
-    }
-  } else if (command === "uninstall") {
-    for (const target of skillTargets()) rmSync(target, { recursive: true, force: true });
-    uninstallGlobalCommand();
-    rmSync(state, { recursive: true, force: true });
-    console.log("✓ 已卸载 Skill 与本地运行环境（历史报告未存放在 Skill 目录中）");
-  } else {
-    // npx 或全局包升级后自动刷新持久化 Python 运行源码，避免继续执行旧版本。
-    if (!existsSync(pythonInVenv) || !dependenciesReady() || !runtimeSourceReady()) installRuntime();
-    const forwarded = command === "demo" ? ["daily", "--demo", ...args.slice(1)] : args;
-    run(pythonInVenv, ["-m", "football_prediction", ...forwarded], { env: runtimeEnvironment() });
-  }
-} catch (error) {
-  console.error(`错误：${error.message}`);
-  process.exit(1);
+function fetchJson(url) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const request = get(
+      url,
+      {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": `football-prediction-skill/${packageVersion}`,
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+      },
+      (response) => {
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk) => {
+          body += chunk;
+        });
+        response.on("end", () => {
+          if (response.statusCode !== 200) {
+            rejectPromise(new Error(`更新检查失败：GitHub API HTTP ${response.statusCode}`));
+            return;
+          }
+          try {
+            resolvePromise(JSON.parse(body));
+          } catch {
+            rejectPromise(new Error("更新检查失败：GitHub API 返回了无效 JSON"));
+          }
+        });
+      },
+    );
+    request.setTimeout(20_000, () => request.destroy(new Error("更新检查超时")));
+    request.on("error", rejectPromise);
+  });
 }
+
+function versionParts(value) {
+  return String(value)
+    .replace(/^v/, "")
+    .split(".")
+    .map((part) => Number.parseInt(part, 10) || 0);
+}
+
+function compareVersions(left, right) {
+  const a = versionParts(left);
+  const b = versionParts(right);
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    const delta = (a[index] || 0) - (b[index] || 0);
+    if (delta !== 0) return Math.sign(delta);
+  }
+  return 0;
+}
+
+async function updatePackage(parameters) {
+  const unknown = parameters.filter((item) => !["--check", "--force"].includes(item));
+  if (unknown.length) throw new Error(`update 不支持参数：${unknown.join(" ")}`);
+  const checkOnly = parameters.includes("--check");
+  const force = parameters.includes("--force");
+  if (checkOnly && force) throw new Error("--check 与 --force 不能同时使用");
+  const release = await fetchJson(`https://api.github.com/repos/${repository}/releases/latest`);
+  const tag = release.tag_name;
+  if (!tag) throw new Error("最新 Release 缺少 tag_name，已停止更新");
+  const latestVersion = String(tag).replace(/^v/, "");
+  const comparison = compareVersions(packageVersion, latestVersion);
+  console.log(`当前版本：v${packageVersion}`);
+  console.log(`最新版本：${tag}`);
+  if (checkOnly) {
+    console.log(
+      comparison < 0
+        ? "发现新版本。"
+        : comparison > 0
+          ? "当前版本高于已发布版本。"
+          : "当前已是最新版本。",
+    );
+    return;
+  }
+  if (comparison >= 0 && !force) {
+    console.log(comparison > 0 ? "当前版本高于已发布版本，无需更新。" : "当前已是最新版本。");
+    return;
+  }
+  const spec = `github:${repository}#${tag}`;
+  console.log(`正在安装 ${spec} ...`);
+  run(npxExecutable(), ["-y", spec, "install"]);
+  console.log(`✓ 已更新至 ${tag}。请在 Codex 中新建任务以加载新版 Skill。`);
+}
+
+async function main() {
+  try {
+    if (command === "install") {
+      installRuntime();
+      installSkill();
+      const globalCommand = installGlobalCommand();
+      console.log("✓ 安装完成。可在 Codex / Claude Code 中说：分析今天的竞彩足球并生成报告");
+      if (globalCommand.installed) {
+        console.log(`✓ 已注册全局命令：${globalCommand.path || "football-predict"}`);
+        console.log("  命令行运行：football-predict daily --date today");
+      } else if (!globalCommand.skipped) {
+        console.log("  可继续使用：npx -y github:JetQiao/football-prediction-skill daily --date today");
+      }
+    } else if (command === "update") {
+      await updatePackage(args.slice(1));
+    } else if (command === "uninstall") {
+      for (const target of skillTargets()) rmSync(target, { recursive: true, force: true });
+      uninstallGlobalCommand();
+      rmSync(state, { recursive: true, force: true });
+      console.log("✓ 已卸载 Skill 与本地运行环境（历史报告未存放在 Skill 目录中）");
+    } else {
+      // npx 或全局包升级后自动刷新持久化 Python 运行源码，避免继续执行旧版本。
+      if (!existsSync(pythonInVenv) || !dependenciesReady() || !runtimeSourceReady()) installRuntime();
+      const forwarded = command === "demo" ? ["daily", "--demo", ...args.slice(1)] : args;
+      run(pythonInVenv, ["-m", "football_prediction", ...forwarded], { env: runtimeEnvironment() });
+    }
+  } catch (error) {
+    console.error(`错误：${error.message}`);
+    process.exit(1);
+  }
+}
+
+await main();

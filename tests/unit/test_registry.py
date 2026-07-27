@@ -3,12 +3,25 @@ import unittest
 from pathlib import Path
 
 from football_prediction.modeling.dixon_coles import DixonColesModel
-from football_prediction.modeling.registry import ModelBundle, ModelMetadata, ModelRegistry
+from football_prediction.modeling.registry import (
+    ModelBundle,
+    ModelMetadata,
+    ModelPromotionError,
+    ModelRegistry,
+)
 
 
 class ModelRegistryTests(unittest.TestCase):
     @staticmethod
-    def _bundle(version: str, competition: str, trained_until: str, aliases=()):
+    def _bundle(
+        version: str,
+        competition: str,
+        trained_until: str,
+        aliases=(),
+        *,
+        forecast_horizon: str = "closing",
+        gate_passed: bool = True,
+    ):
         return ModelBundle(
             ModelMetadata(
                 version=version,
@@ -18,6 +31,8 @@ class ModelRegistryTests(unittest.TestCase):
                 sample_size=200,
                 calibration_status="validated",
                 calibration_sample_size=150,
+                forecast_horizon=forecast_horizon,
+                validation={"gate_passed": gate_passed},
             ),
             DixonColesModel(teams=("A", "B")),
         )
@@ -55,6 +70,35 @@ class ModelRegistryTests(unittest.TestCase):
             registry = ModelRegistry(Path(temp))
             registry.register(self._bundle("same-day", "英超", "2026-06-01"), promote=True)
             self.assertIsNone(registry.resolve("英超", as_of="2026-06-01T18:00:00+08:00"))
+
+    def test_failed_gate_cannot_be_promoted_without_force(self):
+        with tempfile.TemporaryDirectory() as temp:
+            registry = ModelRegistry(Path(temp))
+            bundle = self._bundle("failed-gate", "英超", "2026-05-01", gate_passed=False)
+            with self.assertRaises(ModelPromotionError):
+                registry.register(bundle, promote=True)
+
+            registry.register(bundle, promote=True, force=True)
+            self.assertEqual(registry.resolve("英超").metadata.version, "failed-gate")
+
+    def test_each_forecast_horizon_has_an_independent_champion(self):
+        with tempfile.TemporaryDirectory() as temp:
+            registry = ModelRegistry(Path(temp))
+            registry.register(
+                self._bundle("closing", "英超", "2026-05-01", forecast_horizon="closing"),
+                promote=True,
+            )
+            registry.register(
+                self._bundle("t24h", "英超", "2026-05-01", forecast_horizon="t24h"),
+                promote=True,
+            )
+            rows = {row["version"]: row for row in registry.list()}
+            self.assertTrue(rows["closing"]["promoted"])
+            self.assertTrue(rows["t24h"]["promoted"])
+            self.assertEqual(
+                registry.resolve("英超", forecast_horizon="t24h").metadata.version,
+                "t24h",
+            )
 
 
 if __name__ == "__main__":

@@ -19,13 +19,14 @@ from .config import Settings
 from .demo import demo_matches
 from .domain import BacktestSummary, DailyReport, Probability3, to_dict
 from .intelligence import load_intel
+from .modeling.horizons import ForecastHorizon
 from .modeling.registry import ModelRegistry
 from .modeling.training import train_model_bundle
 from .pipeline import DailyPipeline, load_matches
 from .providers.features import ClubEloProvider, SoccerDataUnderstatProvider
 from .providers.football_data import FootballDataProvider
 from .providers.sporttery import SportteryProvider
-from .reporting import write_report, write_tournament_report
+from .reporting import write_report, write_tournament_report, write_training_report
 from .snapshots import SnapshotEnvelope, SnapshotStore
 from .storage import write_json
 from .tournament import Fixture, TournamentSimulator
@@ -37,6 +38,19 @@ def _day(value: str) -> date:
 
 def _path(value: str | None) -> Path | None:
     return Path(value).expanduser().resolve() if value else None
+
+
+def _history_paths(values: list[str]) -> list[Path]:
+    paths: list[Path] = []
+    for value in values:
+        path = _path(value)
+        if path is None:
+            continue
+        if path.is_dir():
+            paths.extend(sorted(path.glob("*.csv")))
+        else:
+            paths.append(path)
+    return list(dict.fromkeys(paths))
 
 
 def _open_report(path: Path, *, disabled: bool) -> None:
@@ -84,7 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--demo", action="store_true")
 
     backtest = sub.add_parser("backtest", help="对 football-data.co.uk CSV 做滚动回测")
-    backtest.add_argument("csv", help="历史 CSV 文件")
+    backtest.add_argument("csv", nargs="+", help="一个或多个历史 CSV 文件，也可传入目录")
     backtest.add_argument("--min-train", type=int, default=120)
     backtest.add_argument("--window", type=int, default=600)
     backtest.add_argument("--refit-every", type=int, default=30)
@@ -98,7 +112,7 @@ def build_parser() -> argparse.ArgumentParser:
     backtest.add_argument("--no-open", action="store_true")
 
     train = sub.add_parser("train", help="训练同日无泄漏 Dixon-Coles、融合器和校准器")
-    train.add_argument("csv", help="football-data.co.uk 历史 CSV")
+    train.add_argument("csv", nargs="+", help="一个或多个 football-data.co.uk 历史 CSV，也可传入目录")
     train.add_argument("--competition", required=True, help="模型对应联赛名称，例如 英超")
     train.add_argument("--alias", action="append", default=[], help="联赛别名，可重复")
     train.add_argument("--until", help="训练截止日期 YYYY-MM-DD")
@@ -106,13 +120,30 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--window", type=int, default=600)
     train.add_argument("--refit-every", type=int, default=30)
     train.add_argument("--version", help="模型版本；默认自动生成")
+    train.add_argument(
+        "--horizon",
+        choices=tuple(item.value for item in ForecastHorizon),
+        default=ForecastHorizon.CLOSING.value,
+        help="训练数据对应的预测时点；football-data 收盘赔率默认 closing",
+    )
+    train.add_argument("--validation-folds", type=int, default=3, choices=(1, 2, 3, 4, 5))
     train.add_argument("--promote", action="store_true", help="通过门槛后设为生产模型")
     train.add_argument("--force-promote", action="store_true", help="即使门槛未通过也强制晋级")
     train.add_argument("--out", help="额外导出模型 JSON 的目录")
+    train.add_argument("--no-open", action="store_true", help="不自动打开训练诊断报告")
+
+    inspect_data = sub.add_parser("inspect-data", help="检查历史 CSV 的赛季、赔率覆盖与重复比赛")
+    inspect_data.add_argument("csv", nargs="+", help="一个或多个历史 CSV 文件，也可传入目录")
+    inspect_data.add_argument("--json", action="store_true")
 
     models = sub.add_parser("models", help="查看或晋级本地模型注册表")
     models.add_argument("--promote", metavar="VERSION", help="晋级指定模型版本")
+    models.add_argument("--force", action="store_true", help="研究用途强制晋级未通过模型")
     models.add_argument("--json", action="store_true")
+
+    update = sub.add_parser("update", help="检查并安装 football-predict 新版本")
+    update.add_argument("--check", action="store_true", help="仅检查，不安装")
+    update.add_argument("--force", action="store_true", help="即使版本相同也重新安装")
 
     snapshots = sub.add_parser("snapshots", help="查看本地不可变快照目录")
     snapshots.add_argument("--dataset")
@@ -286,7 +317,8 @@ def command_prepare(args: argparse.Namespace) -> int:
 
 
 def command_backtest(args: argparse.Namespace) -> int:
-    history = FootballDataProvider().read(_path(args.csv))
+    dataset = FootballDataProvider().read_many(_history_paths(args.csv))
+    history = dataset.matches
     settings = Settings().validate()
     summary, _ = rolling_backtest(
         history,
@@ -311,6 +343,7 @@ def command_backtest(args: argparse.Namespace) -> int:
     target = _path(args.out) or settings.paths.reports / "backtest"
     target.mkdir(parents=True, exist_ok=True)
     json_path = write_json(target / "backtest.json", summary)
+    write_json(target / "dataset_profile.json", dataset.profile.to_dict())
     html_path = write_report(report, target / "backtest.html")
     _open_report(html_path, disabled=args.no_open)
     print(f"已生成报告：{html_path}")
@@ -332,9 +365,13 @@ def command_backtest(args: argparse.Namespace) -> int:
 
 def command_train(args: argparse.Namespace) -> int:
     settings = Settings().validate()
-    history = FootballDataProvider().read(_path(args.csv))
+    dataset = FootballDataProvider().read_many(_history_paths(args.csv))
+    if len(dataset.profile.divisions) > 1:
+        raise ValueError(
+            f"一个模型只能训练一个联赛，当前包含：{', '.join(dataset.profile.divisions)}"
+        )
     bundle = train_model_bundle(
-        history,
+        dataset.matches,
         competition=args.competition,
         aliases=args.alias,
         until=args.until,
@@ -342,19 +379,27 @@ def command_train(args: argparse.Namespace) -> int:
         window=args.window,
         refit_every=args.refit_every,
         version=args.version,
+        forecast_horizon=args.horizon,
+        dataset_profile=dataset.profile,
+        validation_folds=args.validation_folds,
     )
     gate_passed = bool(bundle.metadata.validation.get("gate_passed"))
     if args.promote and not gate_passed and not args.force_promote:
         raise ValueError("模型未通过样本外晋级门槛；如需研究用途强制晋级，请显式使用 --force-promote")
     promote = bool(args.promote or args.force_promote)
     registry = ModelRegistry(settings.paths.models)
-    model_path = registry.register(bundle, promote=promote)
+    model_path = registry.register(bundle, promote=promote, force=args.force_promote)
+    target = _path(args.out) or settings.paths.reports / "models" / bundle.metadata.version
+    target.mkdir(parents=True, exist_ok=True)
+    report_path = write_training_report(bundle, target / "training_report.html")
+    write_json(target / "dataset_profile.json", dataset.profile.to_dict())
     if args.out:
-        exported = _path(args.out) / model_path.name
+        exported = target / model_path.name
         write_json(exported, bundle.to_dict())
     validation = bundle.metadata.validation
     print(f"模型版本：{bundle.metadata.version}")
     print(f"模型文件：{model_path}")
+    print(f"训练报告：{report_path}")
     print(
         f"训练样本 {bundle.metadata.sample_size} · OOF 校准 {bundle.metadata.calibration_sample_size} · "
         f"市场权重 {(bundle.ensemble.market_weight if bundle.ensemble else 0):.1%}"
@@ -364,14 +409,44 @@ def command_train(args: argparse.Namespace) -> int:
         f"Log-loss {_metric_pair(validation.get('log_loss'), validation.get('baseline_log_loss'))} · "
         f"ECE {float(validation['ece']):.4f}"
     )
+    failed_checks = [
+        row for row in validation.get("gate", {}).get("checks", [])
+        if not row.get("passed")
+    ]
+    for row in failed_checks[:5]:
+        print(f"未通过 · {row['label']}：{row['actual']}（{row['required']}）")
     print(f"状态：{'已晋级' if promote else bundle.metadata.calibration_status}")
+    _open_report(report_path, disabled=args.no_open)
+    return 0
+
+
+def command_inspect_data(args: argparse.Namespace) -> int:
+    dataset = FootballDataProvider().read_many(_history_paths(args.csv))
+    payload = dataset.profile.to_dict()
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    print(f"有效比赛：{dataset.profile.rows}（原始 {dataset.profile.raw_rows}）")
+    print(
+        f"日期范围：{dataset.profile.date_from} 至 {dataset.profile.date_until} · "
+        f"赛季 {len(dataset.profile.seasons)} · 球队 {dataset.profile.teams}"
+    )
+    print(
+        f"赔率覆盖：{dataset.profile.odds_rows}/{dataset.profile.rows} "
+        f"({dataset.profile.odds_coverage:.1%})"
+    )
+    print(f"联赛代码：{', '.join(dataset.profile.divisions) or '未提供'}")
+    for warning in dataset.profile.warnings:
+        print(f"警告：{warning}")
     return 0
 
 
 def command_models(args: argparse.Namespace) -> int:
+    if args.force and not args.promote:
+        raise ValueError("--force 必须与 --promote VERSION 一起使用")
     registry = ModelRegistry(Settings().validate().paths.models)
     if args.promote:
-        bundle = registry.promote(args.promote)
+        bundle = registry.promote(args.promote, force=args.force)
         print(f"已晋级模型：{bundle.metadata.version}（{bundle.metadata.competition}）")
         return 0
     rows = registry.list()
@@ -384,9 +459,17 @@ def command_models(args: argparse.Namespace) -> int:
             state = "PRODUCTION" if row.get("promoted") else row.get("calibration_status", "unknown")
             print(
                 f"{row.get('version'):36} {row.get('competition'):12} "
+                f"{row.get('forecast_horizon', 'closing'):8} "
                 f"{row.get('trained_until'):10} {state}"
             )
     return 0
+
+
+def command_update(_args: argparse.Namespace) -> int:
+    raise RuntimeError(
+        "当前入口来自纯 Python 安装，不能安全替换自身；请运行 "
+        "npx -y github:JetQiao/football-prediction-skill install"
+    )
 
 
 def command_snapshots(args: argparse.Namespace) -> int:
@@ -532,7 +615,9 @@ def main(argv: list[str] | None = None) -> int:
         "sync": command_prepare,
         "backtest": command_backtest,
         "train": command_train,
+        "inspect-data": command_inspect_data,
         "models": command_models,
+        "update": command_update,
         "snapshots": command_snapshots,
         "evaluate-daily": command_evaluate_daily,
         "fetch-features": command_fetch_features,

@@ -35,9 +35,30 @@ def _env_bool(name: str, default: bool) -> bool:
 class AppPaths:
     """把缓存、配置和报告与 Skill 安装目录彻底分离。"""
 
-    data: Path = field(default_factory=lambda: Path(user_data_dir("football-prediction-skill", "JetQiao")))
-    cache: Path = field(default_factory=lambda: Path(user_cache_dir("football-prediction-skill", "JetQiao")))
-    config: Path = field(default_factory=lambda: Path(user_config_dir("football-prediction-skill", "JetQiao")))
+    data: Path = field(
+        default_factory=lambda: Path(
+            os.getenv(
+                "FOOTBALL_DATA_DIR",
+                user_data_dir("football-prediction-skill", "JetQiao"),
+            )
+        )
+    )
+    cache: Path = field(
+        default_factory=lambda: Path(
+            os.getenv(
+                "FOOTBALL_CACHE_DIR",
+                user_cache_dir("football-prediction-skill", "JetQiao"),
+            )
+        )
+    )
+    config: Path = field(
+        default_factory=lambda: Path(
+            os.getenv(
+                "FOOTBALL_CONFIG_DIR",
+                user_config_dir("football-prediction-skill", "JetQiao"),
+            )
+        )
+    )
 
     @property
     def reports(self) -> Path:

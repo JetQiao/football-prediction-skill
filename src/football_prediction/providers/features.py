@@ -37,6 +37,8 @@ class LocalFeatureProvider:
                 source=row.get("source", "local-json"),
                 observed_at=row.get("observed_at", ""),
                 competition_id=row.get("competition_id"),
+                rest_days=float(row["rest_days"]) if row.get("rest_days") is not None else None,
+                matches_last_14=int(row.get("matches_last_14", 0)),
             )
             for row in iterable
         }

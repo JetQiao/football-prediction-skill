@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Sequence
@@ -48,6 +49,8 @@ class DixonColesModel:
     home_advantage: float = math.log(1.12)
     rho: float = -0.08
     fitted_at: str | None = None
+    team_match_counts: dict[str, int] | None = None
+    prior_matches: float = 16.0
 
     def expected_goals(self, home: str, away: str) -> tuple[float, float]:
         attack = self.attack or {}
@@ -62,11 +65,17 @@ class DixonColesModel:
 
 
 class DixonColesEstimator:
-    """用滚动历史数据拟合攻防强度，约束参数避免小样本发散。"""
+    """动态分层 Dixon-Coles；低样本球队自动向联赛均值收缩。"""
 
-    def __init__(self, decay: float = 0.0025, regularization: float = 0.015) -> None:
+    def __init__(
+        self,
+        decay: float = 0.0025,
+        regularization: float = 0.015,
+        prior_matches: float = 16.0,
+    ) -> None:
         self.decay = decay
         self.regularization = regularization
+        self.prior_matches = prior_matches
 
     def fit(self, matches: Sequence[HistoricalMatch]) -> DixonColesModel:
         if len(matches) < 20:
@@ -74,6 +83,17 @@ class DixonColesEstimator:
         teams = tuple(sorted({row.home for row in matches} | {row.away for row in matches}))
         index = {team: i for i, team in enumerate(teams)}
         size = len(teams)
+        team_match_counts = Counter(
+            team
+            for row in matches
+            for team in (row.home, row.away)
+        )
+        shrinkage_weights = np.asarray(
+            [
+                1.0 + self.prior_matches / max(1, team_match_counts[team])
+                for team in teams
+            ]
+        )
         newest = max(_parse_date(row.date) for row in matches)
         initial = np.zeros(size * 2 + 3)
         initial[-3] = math.log(1.28)
@@ -104,7 +124,10 @@ class DixonColesEstimator:
                 loss -= weight * log_likelihood
             # 攻击参数中心化，L2 抑制冷门球队的小样本极值。
             loss += 100 * float(np.mean(attack) ** 2)
-            loss += self.regularization * float(np.sum(attack**2) + np.sum(defence**2))
+            loss += self.regularization * float(
+                np.sum(shrinkage_weights * attack**2)
+                + np.sum(shrinkage_weights * defence**2)
+            )
             return loss
 
         result = minimize(objective, initial, method="L-BFGS-B", options={"maxiter": 600, "ftol": 1e-8})
@@ -120,6 +143,8 @@ class DixonColesEstimator:
             home_advantage=float(params[-2]),
             rho=float(math.tanh(params[-1]) * 0.2),
             fitted_at=newest.isoformat(),
+            team_match_counts=dict(team_match_counts),
+            prior_matches=self.prior_matches,
         )
 
 
@@ -168,6 +193,13 @@ def predict_from_features(home: TeamFeatures, away: TeamFeatures, max_goals: int
     form_delta = max(-1, min(1, home.form_index - away.form_index))
     home_xg *= 1 + 0.06 * form_delta
     away_xg *= 1 - 0.06 * form_delta
+    if home.rest_days is not None and away.rest_days is not None:
+        rest_delta = max(-4.0, min(4.0, home.rest_days - away.rest_days))
+        home_xg *= 1 + 0.012 * rest_delta
+        away_xg *= 1 - 0.012 * rest_delta
+    density_delta = max(-3, min(3, home.matches_last_14 - away.matches_last_14))
+    home_xg *= 1 - 0.012 * density_delta
+    away_xg *= 1 + 0.012 * density_delta
     return build_prediction(_bounded_xg(home_xg), _bounded_xg(away_xg), max_goals=max_goals)
 
 

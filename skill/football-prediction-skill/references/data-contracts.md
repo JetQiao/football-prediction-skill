@@ -44,6 +44,8 @@
     "xg_for": 1.82,
     "xg_against": 0.96,
     "form_index": 0.35,
+    "rest_days": 6,
+    "matches_last_14": 3,
     "sample_size": 12,
     "source": "clubelo+understat",
     "observed_at": "2026-07-16T10:00:00+08:00",
@@ -110,8 +112,9 @@
 
 ## 每日预测输出
 
-v0.5.1 的每日预测协议为 `2.1`。每场比赛必须分别保留：
+v0.6 的每日预测协议为 `3.0`。每场比赛必须分别保留：
 
+- `forecast_horizon`：`t24h / t6h / t90m / closing`。
 - `direction_state`：`strong / moderate / slight / unavailable`。
 - `direction_reason` 与 `direction_margin`。
 - `value_state`：`candidate / watch / no_edge / unverified / unavailable`。
@@ -119,5 +122,13 @@ v0.5.1 的每日预测协议为 `2.1`。每场比赛必须分别保留：
 - 兼容旧消费者的 `decision_state`，但不得用它覆盖新版双轨结论。
 
 缺少独立参考市场或统计模型时，只把价值标记为 `unverified`；若官方多玩法仍能形成有效概率，不得把方向改成 `unavailable`。
+
+模型注册键是 `competition + forecast_horizon`。时点不匹配时只允许降级复用基础进球模型，禁止复用市场融合器和校准器。
+
+## 历史训练 CSV
+
+支持同时传入多个 football-data.co.uk CSV 或一个目录。至少需要 `Date`、`HomeTeam`、`AwayTeam`、`FTHG`、`FTAG`；`FTR` 可由比分推导，`Div` 用于阻止混联赛训练，`AvgCH/CD/CA` 等收盘赔率用于 `closing` 基线。
+
+合并键为 `Date + HomeTeam + AwayTeam`。重复行优先保留完整赔率，冲突比分直接终止。football-data 历史赔率不得作为 `t24h/t6h/t90m` 的市场基线。
 
 时间越界、赔率角色错误、源场次数不一致和重复阵容事实会终止处理，不做静默修正。

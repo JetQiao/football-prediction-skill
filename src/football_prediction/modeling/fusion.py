@@ -129,18 +129,19 @@ class PredictionEngine:
         as_of: str = "",
         use_official_market_signal: bool = False,
         devig_method: str | None = None,
+        forecast_horizon: str = "t90m",
     ) -> MatchPrediction:
         method = devig_method or (self.metadata.devig_method if self.metadata else "multiplicative")
         if intel:
             validate_intel(intel, kickoff_at=match.kickoff_at, as_of=as_of or None)
-        model_ready = bool(
-            self.model
-            and match.home in self.model.teams
-            and match.away in self.model.teams
-        )
+        model_ready = self.model is not None
+        known_model_teams = sum(
+            team in self.model.teams
+            for team in (match.home, match.away)
+        ) if self.model else 0
         dc = (
             self.model.predict(match.home, match.away)
-            if model_ready and self.model
+            if self.model
             else predict_from_features(home_features, away_features)
         )
         dc, availability_notes = apply_availability_facts(
@@ -155,7 +156,8 @@ class PredictionEngine:
             and any(value is not None for value in (feature.elo, feature.xg_for, feature.xg_against))
             for feature in (home_features, away_features)
         )
-        statistical_ready = model_ready or feature_ready
+        # 两支完全未知球队只有联赛中性先验，不能据此宣称独立价值已验证。
+        statistical_ready = (model_ready and known_model_teams >= 1) or feature_ready
         external_probs = remove_vig(market_odds, method=method) if market_odds else None
         target_odds = target_market_odds if target_market_odds is not None else match.sporttery_odds
         official_calibration = calibrate_from_official_markets(match, dc)
@@ -241,6 +243,7 @@ class PredictionEngine:
             official_calibration,
             analysis_mode,
             model_ready,
+            known_model_teams,
             availability_notes,
         )
         if self.ensemble and external_probs:
@@ -262,6 +265,7 @@ class PredictionEngine:
             external_ready=external_probs is not None,
             intel=intel,
             calibration_status=calibration_status,
+            known_model_teams=known_model_teams,
         )
         return MatchPrediction(
             match=match,
@@ -300,6 +304,7 @@ class PredictionEngine:
             calibration_sample_size=calibration_sample_size,
             devig_method=method,
             target_used_as_signal=target_used_as_signal,
+            forecast_horizon=forecast_horizon,
         )
 
     @staticmethod
@@ -330,10 +335,16 @@ class PredictionEngine:
         official_calibration: MarketCalibration | None,
         analysis_mode: str,
         model_ready: bool,
+        known_model_teams: int,
         availability_notes: tuple[str, ...],
     ) -> list[str]:
         if model_ready:
-            reasons = [f"动态 Dixon-Coles：主/平/客 {model.home:.1%} / {model.draw:.1%} / {model.away:.1%}"]
+            model_label = (
+                "动态分层 Dixon-Coles"
+                if known_model_teams == 2
+                else "动态分层 Dixon-Coles（含联赛先验收缩）"
+            )
+            reasons = [f"{model_label}：主/平/客 {model.home:.1%} / {model.draw:.1%} / {model.away:.1%}"]
         elif analysis_mode == "prior_only":
             reasons = ["独立统计数据缺失，当前只保留联赛中性占位先验"]
         else:
@@ -371,8 +382,13 @@ class PredictionEngine:
         external_ready: bool,
         intel: MatchIntel | None,
         calibration_status: str,
+        known_model_teams: int,
     ) -> list[str]:
         warnings: list[str] = []
+        if known_model_teams < 2 and calibration_status != "unavailable":
+            warnings.append(f"模型仅识别到 {known_model_teams}/2 支球队，未知球队已收缩到联赛先验")
+        if calibration_status == "horizon-mismatch":
+            warnings.append("没有匹配当前预测时点的已验证模型，已停用市场融合与校准")
         if analysis_mode == "market_baseline":
             warnings.append("当前方向来自目标竞彩市场共识，价格价值保持未独立验证")
         elif analysis_mode == "prior_only":
